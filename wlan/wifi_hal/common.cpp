@@ -1,6 +1,19 @@
 /*
- * SPDX-FileCopyrightText: The LineageOS Project
- * SPDX-License-Identifier: Apache-2.0
+ * Copyright (C) 2017 The Android Open Source Project
+ *
+ * Portions copyright (C) 2023 Broadcom Limited
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
  */
 
 #include <fcntl.h>
@@ -12,8 +25,6 @@
 #include <netlink/genl/genl.h>
 #include <netpacket/packet.h>
 #include <stdint.h>
-#include <stdio.h>
-#include <string.h>
 #include <sys/socket.h>
 
 #include <linux/pkt_sched.h>
@@ -22,16 +33,12 @@
 #include <netlink/object-api.h>
 #include <netlink/socket.h>
 
-#include <errno.h>
-
+#include <hardware_legacy/wifi_hal.h>
 #include "common.h"
 #include "cpp_bindings.h"
 
-#ifdef LOG_TAG
-#undef LOG_TAG
-#define LOG_TAG "WifiHAL"
-#endif
-
+/* test mode flag for halutil only */
+bool halutil_mode = false;
 interface_info* getIfaceInfo(wifi_interface_handle handle) {
     return (interface_info*)handle;
 }
@@ -70,9 +77,9 @@ wifi_error wifi_register_handler(wifi_handle handle, int cmd, nl_recvmsg_msg_cb_
         info->event_cb[info->num_event_cb].vendor_subcmd = 0;
         info->event_cb[info->num_event_cb].cb_func = func;
         info->event_cb[info->num_event_cb].cb_arg = arg;
-        info->num_event_cb++;
-        ALOGI("Successfully added event handler %p:%p for command %d at %d", func, arg, cmd,
+        ALOGV("Successfully added event handler %p:%p for command %d at %d", arg, func, cmd,
               info->num_event_cb);
+        info->num_event_cb++;
         result = WIFI_SUCCESS;
     }
 
@@ -81,9 +88,7 @@ wifi_error wifi_register_handler(wifi_handle handle, int cmd, nl_recvmsg_msg_cb_
 }
 
 wifi_error wifi_register_vendor_handler(wifi_handle handle, uint32_t id, int subcmd,
-                                        nl_recvmsg_msg_cb_t func, void* arg, char* ifname) {
-    ALOGI("%s: id=%d, subcmd=%d, ifname=%p [%s]", __FUNCTION__, id, subcmd, ifname,
-          ifname == nullptr ? "<nullptr>" : ifname);
+                                        nl_recvmsg_msg_cb_t func, void* arg) {
     hal_info* info = (hal_info*)handle;
 
     /* TODO: check for multiple handlers? */
@@ -91,42 +96,36 @@ wifi_error wifi_register_vendor_handler(wifi_handle handle, uint32_t id, int sub
 
     wifi_error result = WIFI_ERROR_OUT_OF_MEMORY;
 
-    // update existing handler
-    for (int i = 0; i < info->num_event_cb; i++) {
-        cb_info* cbi = &info->event_cb[i];
-        if (cbi->vendor_id == id && cbi->vendor_subcmd == subcmd) {
-            // check ifname if specified
-            if (ifname != nullptr && 0 != strncmp(cbi->ifname, ifname, sizeof(cbi->ifname) - 1)) {
-                ALOGI("[%d] ifname mismatch, ignore: cbi->ifname [%s], ifname [%s]", i, cbi->ifname,
-                      ifname);
-                continue;
-            }
-            cbi->cb_func = func;
-            cbi->cb_arg = arg;
-            ALOGI("Update vendor handler %p:%p for vendor %d, subcmd %d and iface [%s] at %d", func,
-                  arg, id, subcmd, cbi->ifname, i);
-            pthread_mutex_unlock(&info->cb_lock);
-            return WIFI_SUCCESS;
-        }
-    }
-
-    // add new handler
     if (info->num_event_cb < info->alloc_event_cb) {
-        cb_info* cbi = &info->event_cb[info->num_event_cb];
-        cbi->nl_cmd = NL80211_CMD_VENDOR;
-        cbi->vendor_id = id;
-        cbi->vendor_subcmd = subcmd;
-        cbi->cb_func = func;
-        cbi->cb_arg = arg;
-        if (ifname == nullptr) {
-            cbi->ifname[0] = '\0';
-        } else {
-            strncpy(cbi->ifname, ifname, sizeof(cbi->ifname));
-            cbi->ifname[sizeof(cbi->ifname) - 1] = '\0';
+        /* To avoid an unwanted duplication of the record, find first.
+         * Update it if the same record is already exist.
+         * KEY => [nl_cmd, vendor_id, vendor_subcmd]
+         */
+        int i = 0;
+        bool is_update = false;
+        for (i = 0; i < info->num_event_cb; i++) {
+            if ((info->event_cb[i].nl_cmd == NL80211_CMD_VENDOR) &&
+                (info->event_cb[i].vendor_id == id) &&
+                (info->event_cb[i].vendor_subcmd == subcmd)) {
+                is_update = true;
+                break;
+            }
         }
-        info->num_event_cb++;
-        ALOGI("Register vendor handler %p:%p for vendor %d, subcmd %d and iface [%s] at %d", arg,
-              func, id, subcmd, ifname == nullptr ? "<nullptr>" : ifname, info->num_event_cb);
+
+        if (is_update) {
+            info->event_cb[i].cb_func = func;
+            info->event_cb[i].cb_arg = arg;
+        } else {
+            info->event_cb[info->num_event_cb].nl_cmd = NL80211_CMD_VENDOR;
+            info->event_cb[info->num_event_cb].vendor_id = id;
+            info->event_cb[info->num_event_cb].vendor_subcmd = subcmd;
+            info->event_cb[info->num_event_cb].cb_func = func;
+            info->event_cb[info->num_event_cb].cb_arg = arg;
+            info->num_event_cb++;
+        }
+        ALOGI("%s "
+              "event handler %p:%p for vendor 0x%0x and subcmd 0x%0x at %d",
+              is_update ? "Updated" : "Added", arg, func, id, subcmd, info->num_event_cb);
         result = WIFI_SUCCESS;
     }
 
@@ -135,7 +134,6 @@ wifi_error wifi_register_vendor_handler(wifi_handle handle, uint32_t id, int sub
 }
 
 void wifi_unregister_handler(wifi_handle handle, int cmd) {
-    ALOGI("%s: handle=%p, cmd=%d", __FUNCTION__, handle, cmd);
     hal_info* info = (hal_info*)handle;
 
     if (cmd == NL80211_CMD_VENDOR) {
@@ -147,8 +145,8 @@ void wifi_unregister_handler(wifi_handle handle, int cmd) {
 
     for (int i = 0; i < info->num_event_cb; i++) {
         if (info->event_cb[i].nl_cmd == cmd) {
-            ALOGI("Deregister wifi handler %p:%p for cmd = %d from %d", info->event_cb[i].cb_func,
-                  info->event_cb[i].cb_arg, cmd, i);
+            ALOGV("Successfully removed event handler %p:%p for cmd = 0x%0x from %d",
+                  info->event_cb[i].cb_arg, info->event_cb[i].cb_func, cmd, i);
 
             memmove(&info->event_cb[i], &info->event_cb[i + 1],
                     (info->num_event_cb - i - 1) * sizeof(cb_info));
@@ -160,52 +158,41 @@ void wifi_unregister_handler(wifi_handle handle, int cmd) {
     pthread_mutex_unlock(&info->cb_lock);
 }
 
-/**
- * @param ifname For handlers which use same id for all ifaces (e.g. RSSI monitoring). Can be
- *                  safely ignored if `nullptr` is specified.
- */
-void wifi_unregister_vendor_handler(wifi_handle handle, uint32_t id, int subcmd, char* ifname) {
-    ALOGI("%s: handle=%p, id=%d, subcmd=%d, ifname=%p [%s]", __FUNCTION__, handle, id, subcmd,
-          ifname, ifname == nullptr ? "<nullptr>" : ifname);
+void wifi_unregister_vendor_handler_without_lock(wifi_handle handle, uint32_t id, int subcmd) {
     hal_info* info = (hal_info*)handle;
 
-    pthread_mutex_lock(&info->cb_lock);
-
     for (int i = 0; i < info->num_event_cb; i++) {
-        cb_info* cbi = &info->event_cb[i];
-        ALOGI("%s: nl_cmd=%d, id=%d, subcmd=%d", __FUNCTION__, cbi->nl_cmd, cbi->vendor_id,
-              cbi->vendor_subcmd);
-        if (cbi->nl_cmd == NL80211_CMD_VENDOR && cbi->vendor_id == id &&
-            cbi->vendor_subcmd == subcmd) {
-            // check ifname if specified
-            if (ifname != nullptr && 0 != strncmp(cbi->ifname, ifname, sizeof(cbi->ifname) - 1)) {
-                ALOGI("[%d] ifname mismatch, ignore: cbi->ifname [%s], ifname [%s]", i, cbi->ifname,
-                      ifname);
-                continue;
-            }
-            ALOGI("Deregister vendor handler %p:%p for vendor %d, subcmd %d from %d", cbi->cb_arg,
-                  cbi->cb_func, id, subcmd, i);
+        if (info->event_cb[i].nl_cmd == NL80211_CMD_VENDOR && info->event_cb[i].vendor_id == id &&
+            info->event_cb[i].vendor_subcmd == subcmd) {
+            ALOGI("Successfully removed event handler %p:%p for vendor 0x%0x, subcmd 0x%0x from %d",
+                  info->event_cb[i].cb_arg, info->event_cb[i].cb_func, id, subcmd, i);
             memmove(&info->event_cb[i], &info->event_cb[i + 1],
                     (info->num_event_cb - i - 1) * sizeof(cb_info));
             info->num_event_cb--;
             break;
         }
     }
+}
 
+void wifi_unregister_vendor_handler(wifi_handle handle, uint32_t id, int subcmd) {
+    hal_info* info = (hal_info*)handle;
+
+    pthread_mutex_lock(&info->cb_lock);
+    wifi_unregister_vendor_handler_without_lock(handle, id, subcmd);
     pthread_mutex_unlock(&info->cb_lock);
 }
 
 wifi_error wifi_register_cmd(wifi_handle handle, int id, WifiCommand* cmd) {
     hal_info* info = (hal_info*)handle;
 
-    ALOGI("registering command %d", id);
+    ALOGV("registering command %d", id);
 
     wifi_error result = WIFI_ERROR_OUT_OF_MEMORY;
 
     if (info->num_cmd < info->alloc_cmd) {
         info->cmd[info->num_cmd].id = id;
         info->cmd[info->num_cmd].cmd = cmd;
-        ALOGI("Successfully added command %d: %p at %d", id, cmd, info->num_cmd);
+        ALOGV("Successfully added command %d: %p at %d", id, cmd, info->num_cmd);
         info->num_cmd++;
         result = WIFI_SUCCESS;
     } else {
@@ -219,7 +206,7 @@ wifi_error wifi_register_cmd(wifi_handle handle, int id, WifiCommand* cmd) {
 WifiCommand* wifi_unregister_cmd(wifi_handle handle, int id) {
     hal_info* info = (hal_info*)handle;
 
-    ALOGI("un-registering command %d", id);
+    ALOGV("un-registering command %d", id);
 
     WifiCommand* cmd = NULL;
 
@@ -228,7 +215,7 @@ WifiCommand* wifi_unregister_cmd(wifi_handle handle, int id) {
             cmd = info->cmd[i].cmd;
             memmove(&info->cmd[i], &info->cmd[i + 1], (info->num_cmd - i - 1) * sizeof(cmd_info));
             info->num_cmd--;
-            ALOGI("Successfully removed command %d: %p from %d", id, cmd, i);
+            ALOGV("Successfully removed command %d: %p from %d", id, cmd, i);
             break;
         }
     }
@@ -263,7 +250,7 @@ void wifi_unregister_cmd(wifi_handle handle, WifiCommand* cmd) {
             int id = info->cmd[i].id;
             memmove(&info->cmd[i], &info->cmd[i + 1], (info->num_cmd - i - 1) * sizeof(cmd_info));
             info->num_cmd--;
-            ALOGI("Successfully removed command %d: %p from %d", id, cmd, i);
+            ALOGV("Successfully removed command %d: %p from %d", id, cmd, i);
             break;
         }
     }
@@ -273,7 +260,7 @@ wifi_error wifi_cancel_cmd(wifi_request_id id, wifi_interface_handle iface) {
     wifi_handle handle = getWifiHandle(iface);
 
     WifiCommand* cmd = wifi_unregister_cmd(handle, id);
-    ALOGI("Cancel WifiCommand = %p", cmd);
+    ALOGV("Cancel WifiCommand = %p", cmd);
     if (cmd) {
         cmd->cancel();
         cmd->releaseRef();
@@ -283,37 +270,65 @@ wifi_error wifi_cancel_cmd(wifi_request_id id, wifi_interface_handle iface) {
     return WIFI_ERROR_INVALID_ARGS;
 }
 
-void hexdump(void* buf, u16 len) {
-    int i = 0;
-    char* bytes = (char*)buf;
+wifi_error wifi_get_cancel_cmd(wifi_request_id id, wifi_interface_handle iface) {
+    wifi_handle handle = getWifiHandle(iface);
+    WifiCommand* cmd = wifi_get_cmd(handle, id);
+    ALOGV("Get Cancel WifiCommand = %p", cmd);
+    if (cmd) {
+        cmd->cancel();
+        cmd->releaseRef();
+        return WIFI_SUCCESS;
+    }
 
-    if (len) {
-        ALOGE("HEXDUMP: buf=%p, len=%d, len=%d * 8 + %d,", buf, len, len / 8, len % 8);
-        ALOGE("++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++");
-        uint64_t addr = (uint64_t)buf;
-        for (i = 0; ((i + 7) < len); i += 8) {
-            ALOGE("%016" PRIx64 " | %02x %02x %02x %02x   %02x %02x %02x %02x", addr + i,
-                  (int)bytes[i], (int)bytes[i + 1], (int)bytes[i + 2], (int)bytes[i + 3],
-                  (int)bytes[i + 4], (int)bytes[i + 5], (int)bytes[i + 6], (int)bytes[i + 7]);
+    return WIFI_ERROR_INVALID_ARGS;
+}
+void set_hautil_mode(bool util_mode) {
+    halutil_mode = util_mode;
+}
+bool get_halutil_mode() {
+    return halutil_mode;
+}
+#ifdef HAL_DEBUG
+/* pretty hex print a contiguous buffer */
+void prhex(const char* msg, u8* buf, u32 nbytes) {
+    char line[128];
+    char* p;
+    int len = sizeof(line);
+    int nchar;
+    u32 i;
+
+    if (msg && (msg[0] != '\0')) {
+        ALOGE("%s: len %d\n", msg, nbytes);
+    }
+
+    p = line;
+    for (i = 0; i < nbytes; i++) {
+        if (i % 16 == 0) {
+            nchar = snprintf(p, len, "  %04d: ", i); /* line prefix */
+            p += nchar;
+            len -= nchar;
         }
-        int remain = len - i;
-        if (remain > 0) {
-            char remain_buf[16 + 2 + 3 * 4 + 2 + 3 * 3 + 1];
-            memset(remain_buf, 0, sizeof(remain_buf));
-            int result =
-                    snprintf(remain_buf, sizeof(remain_buf),
-                             "%016" PRIx64 " | %02x %02x %02x %02x   %02x %02x %02x", addr + i,
-                             (int)bytes[i], remain > 1 ? (int)bytes[i + 1] : 0,
-                             remain > 2 ? (int)bytes[i + 2] : 0, remain > 3 ? (int)bytes[i + 3] : 0,
-                             remain > 4 ? (int)bytes[i + 4] : 0, remain > 5 ? (int)bytes[i + 5] : 0,
-                             remain > 6 ? (int)bytes[i + 6] : 0);
-            remain_buf[16 + 2 + 3 * remain] = 0;
-            if (result >= 0) {
-                ALOGE("%s", remain_buf);
-            }
+
+        if (len > 0) {
+            nchar = snprintf(p, len, "%02x ", buf[i]);
+            p += nchar;
+            len -= nchar;
         }
-        ALOGE("------------------------------------------------------------");
-    } else {
-        return;
+
+        if (i % 16 == 15) {
+            ALOGE("%s\n", line); /* flush line */
+            p = line;
+            len = sizeof(line);
+        }
+    }
+
+    /* flush last partial line */
+    if (p != line) {
+        ALOGE("%s\n", line);
     }
 }
+#else
+void prhex(const char* msg, u8* buf, u32 nbytes) {
+    return;
+}
+#endif /* HAL_DEBUG */

@@ -1,6 +1,19 @@
 /*
- * SPDX-FileCopyrightText: The LineageOS Project
- * SPDX-License-Identifier: Apache-2.0
+ * Copyright (C) 2017 The Android Open Source Project
+ *
+ * Portions copyright (C) 2024 Broadcom Limited
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
  */
 
 #include <fcntl.h>
@@ -24,8 +37,9 @@
 
 #define LOG_TAG "WifiHAL"
 
-#include <utils/Log.h>
+#include <log/log.h>
 
+#include <hardware_legacy/wifi_hal.h>
 #include "common.h"
 #include "cpp_bindings.h"
 
@@ -35,12 +49,16 @@ typedef enum {
 } WIFI_OFFLOAD_SUB_COMMAND;
 
 typedef enum {
+    MKEEP_ALIVE_ATTRIBUTE_INVALID = 0,
     MKEEP_ALIVE_ATTRIBUTE_ID = 1,
-    MKEEP_ALIVE_ATTRIBUTE_IP_PKT_LEN,
-    MKEEP_ALIVE_ATTRIBUTE_IP_PKT,
-    MKEEP_ALIVE_ATTRIBUTE_SRC_MAC_ADDR,
-    MKEEP_ALIVE_ATTRIBUTE_DST_MAC_ADDR,
-    MKEEP_ALIVE_ATTRIBUTE_PERIOD_MSEC
+    MKEEP_ALIVE_ATTRIBUTE_IP_PKT = 2,
+    MKEEP_ALIVE_ATTRIBUTE_IP_PKT_LEN = 3,
+    MKEEP_ALIVE_ATTRIBUTE_SRC_MAC_ADDR = 4,
+    MKEEP_ALIVE_ATTRIBUTE_DST_MAC_ADDR = 5,
+    MKEEP_ALIVE_ATTRIBUTE_PERIOD_MSEC = 6,
+    MKEEP_ALIVE_ATTRIBUTE_ETHER_TYPE = 7,
+    /* Add new attributes just above this */
+    MKEEP_ALIVE_ATTRIBUTE_MAX
 } WIFI_MKEEP_ALIVE_ATTRIBUTE;
 
 typedef enum {
@@ -57,13 +75,16 @@ class MKeepAliveCommand : public WifiCommand {
     u8* mDstMacAddr;
     u32 mPeriodMsec;
     GetCmdType mType;
+    u16 mEther_type;
 
   public:
     // constructor for start sending
-    MKeepAliveCommand(wifi_interface_handle iface, u8 id, u8* ip_packet, u16 ip_packet_len,
-                      u8* src_mac_addr, u8* dst_mac_addr, u32 period_msec, GetCmdType cmdType)
+    MKeepAliveCommand(wifi_interface_handle iface, u8 index, u16 ether_type, u8* ip_packet,
+                      u16 ip_packet_len, u8* src_mac_addr, u8* dst_mac_addr, u32 period_msec,
+                      GetCmdType cmdType)
         : WifiCommand("MKeepAliveCommand", iface, 0),
-          mIndex(id),
+          mIndex(index),
+          mEther_type(ether_type),
           mIpPkt(ip_packet),
           mIpPktLen(ip_packet_len),
           mSrcMacAddr(src_mac_addr),
@@ -72,11 +93,18 @@ class MKeepAliveCommand : public WifiCommand {
           mType(cmdType) {}
 
     // constructor for stop sending
-    MKeepAliveCommand(wifi_interface_handle iface, u8 id, GetCmdType cmdType)
-        : WifiCommand("MKeepAliveCommand", iface, 0), mIndex(id), mType(cmdType) {}
+    MKeepAliveCommand(wifi_interface_handle iface, u8 index, GetCmdType cmdType)
+        : WifiCommand("MKeepAliveCommand", iface, 0), mIndex(index), mType(cmdType) {
+        mIpPkt = NULL;
+        mIpPktLen = 0;
+        mSrcMacAddr = NULL;
+        mDstMacAddr = NULL;
+        mPeriodMsec = 0;
+        mEther_type = 0;
+    }
 
     int createRequest(WifiRequest& request) {
-        int result;
+        int result = WIFI_SUCCESS;
 
         switch (mType) {
             case START_MKEEP_ALIVE: {
@@ -87,10 +115,6 @@ class MKeepAliveCommand : public WifiCommand {
                 }
 
                 nlattr* data = request.attr_start(NL80211_ATTR_VENDOR_DATA);
-                if (!data) {
-                    ALOGE("Failed attr_start for VENDOR_DATA");
-                    return WIFI_ERROR_UNKNOWN;
-                }
 
                 result = request.put_u8(MKEEP_ALIVE_ATTRIBUTE_ID, mIndex);
                 if (result < 0) {
@@ -127,6 +151,11 @@ class MKeepAliveCommand : public WifiCommand {
                     ALOGE("Failed to put period request; result = %d", result);
                     return result;
                 }
+                result = request.put_u16(MKEEP_ALIVE_ATTRIBUTE_ETHER_TYPE, mEther_type);
+                if (result < 0) {
+                    ALOGE("Failed to put ether type; result = %d", result);
+                    return result;
+                }
 
                 request.attr_end(data);
                 break;
@@ -140,10 +169,6 @@ class MKeepAliveCommand : public WifiCommand {
                 }
 
                 nlattr* data = request.attr_start(NL80211_ATTR_VENDOR_DATA);
-                if (!data) {
-                    ALOGE("Failed attr_start for VENDOR_DATA");
-                    return WIFI_ERROR_UNKNOWN;
-                }
 
                 result = request.put_u8(MKEEP_ALIVE_ATTRIBUTE_ID, mIndex);
                 if (result < 0) {
@@ -163,7 +188,7 @@ class MKeepAliveCommand : public WifiCommand {
     }
 
     int start() {
-        ALOGV("Start mkeep_alive command");
+        ALOGD("Start mkeep_alive command");
         WifiRequest request(familyId(), ifaceId());
         int result = createRequest(request);
         if (result != WIFI_SUCCESS) {
@@ -179,10 +204,10 @@ class MKeepAliveCommand : public WifiCommand {
     }
 
     virtual int handleResponse(WifiEvent& reply) {
-        ALOGV("In MKeepAliveCommand::handleResponse");
+        ALOGD("In MKeepAliveCommand::handleResponse");
 
         if (reply.get_cmd() != NL80211_CMD_VENDOR) {
-            ALOGV("Ignoring reply with cmd = %d", reply.get_cmd());
+            ALOGD("Ignoring reply with cmd = %d", reply.get_cmd());
             return NL_SKIP;
         }
 
@@ -204,40 +229,36 @@ class MKeepAliveCommand : public WifiCommand {
 };
 
 /* API to send specified mkeep_alive packet periodically. */
-wifi_error wifi_start_sending_offloaded_packet(wifi_request_id id, wifi_interface_handle iface,
-                                               u16 /*ether_type*/, u8* ip_packet, u16 ip_packet_len,
+wifi_error wifi_start_sending_offloaded_packet(wifi_request_id index, wifi_interface_handle iface,
+                                               u16 ether_type, u8* ip_packet, u16 ip_packet_len,
                                                u8* src_mac_addr, u8* dst_mac_addr,
                                                u32 period_msec) {
-    if ((id <= 0 || id > N_AVAIL_ID) || iface == nullptr || ip_packet == nullptr ||
-        ip_packet_len > MKEEP_ALIVE_IP_PKT_MAX || src_mac_addr == nullptr ||
-        dst_mac_addr == nullptr || period_msec <= 0) {
-        ALOGE("%s: invalid args: id=%d, iface=%p, ip_packet=%p, ip_packet_len=%d, src_mac_addr=%p, "
-              "dst_mac_addr=%p,"
-              "period_msec=%" PRIu32,
-              __FUNCTION__, id, (void*)iface, ip_packet, ip_packet_len, src_mac_addr, dst_mac_addr,
-              period_msec);
+    if ((index > 0 && index <= N_AVAIL_ID) && (ip_packet != NULL) && (src_mac_addr != NULL) &&
+        (dst_mac_addr != NULL) && (period_msec > 0) && (ip_packet_len <= MKEEP_ALIVE_IP_PKT_MAX) &&
+        ((ether_type == ETHERTYPE_IP) || (ether_type == ETHERTYPE_IPV6))) {
+        MKeepAliveCommand* cmd =
+                new MKeepAliveCommand(iface, index, ether_type, ip_packet, ip_packet_len,
+                                      src_mac_addr, dst_mac_addr, period_msec, START_MKEEP_ALIVE);
+        NULL_CHECK_RETURN(cmd, "memory allocation failure", WIFI_ERROR_OUT_OF_MEMORY);
+        wifi_error result = (wifi_error)cmd->start();
+        cmd->releaseRef();
+        return result;
+    } else {
+        ALOGE("Invalid mkeep_alive parameters");
         return WIFI_ERROR_INVALID_ARGS;
     }
-
-    MKeepAliveCommand* cmd =
-            new MKeepAliveCommand(iface, id, ip_packet, ip_packet_len, src_mac_addr, dst_mac_addr,
-                                  period_msec, START_MKEEP_ALIVE);
-    NULL_CHECK_RETURN(cmd, "memory allocation failure", WIFI_ERROR_OUT_OF_MEMORY);
-    wifi_error result = (wifi_error)cmd->start();
-    cmd->releaseRef();
-    return result;
 }
 
 /* API to stop sending mkeep_alive packet. */
-wifi_error wifi_stop_sending_offloaded_packet(wifi_request_id id, wifi_interface_handle iface) {
-    if ((id <= 0 || id > N_AVAIL_ID) || iface == nullptr) {
-        ALOGE("%s: invalid args: id=%d, iface=%p", __FUNCTION__, id, (void*)iface);
+wifi_error wifi_stop_sending_offloaded_packet(wifi_request_id index, wifi_interface_handle iface) {
+    if (index > 0 && index <= N_AVAIL_ID) {
+        MKeepAliveCommand* cmd = new MKeepAliveCommand(iface, index, STOP_MKEEP_ALIVE);
+        NULL_CHECK_RETURN(cmd, "memory allocation failure", WIFI_ERROR_OUT_OF_MEMORY);
+        wifi_error result = (wifi_error)cmd->start();
+        cmd->releaseRef();
+        return result;
+    } else {
+        ALOGE("Invalid mkeep_alive parameters");
         return WIFI_ERROR_INVALID_ARGS;
     }
-
-    MKeepAliveCommand* cmd = new MKeepAliveCommand(iface, id, STOP_MKEEP_ALIVE);
-    NULL_CHECK_RETURN(cmd, "memory allocation failure", WIFI_ERROR_OUT_OF_MEMORY);
-    wifi_error result = (wifi_error)cmd->start();
-    cmd->releaseRef();
-    return result;
 }

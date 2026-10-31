@@ -8,4 +8,10 @@ cc_defaults {
     whole_static_libs: [
         "//hardware/mediatek/wlan/wifi_hal:libwifi-hal-mediatek",
     ],
+    shared_libs: [
+        "libcrypto",
+        "liblog",
+        "libnl",
+        "libutils",
+    ],
 }

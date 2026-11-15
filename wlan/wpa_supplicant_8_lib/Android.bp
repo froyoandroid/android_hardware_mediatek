@@ -15,7 +15,6 @@ cc_library_static {
     ],
     srcs: [
         "mediatek_driver_cmd_nl80211.c",
-        "wapi.c",
     ],
     shared_libs: [
         "libc",

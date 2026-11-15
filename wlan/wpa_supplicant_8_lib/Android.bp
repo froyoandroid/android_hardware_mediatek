@@ -6,9 +6,46 @@
 cc_library_static {
     name: "lib_driver_cmd_mt66xx",
     vendor: true,
-    // Same CONFIG_* as wpa_supplicant itself, or struct wpa_driver_nl80211_data /
-    // struct wpa_supplicant layouts differ and drv->first_bss reads garbage.
-    defaults: ["wpa_supplicant_cflags_default"],
+    // Same CONFIG_* as the wpa_supplicant binary (incl. CONFIG_NAN from
+    // wpa_supplicant_usd_defaults), or struct wpa_driver_nl80211_data,
+    // struct wpa_supplicant etc. get another layout and drv->first_bss
+    // reads garbage (COUNTRY crash).
+    defaults: [
+        "wpa_supplicant_cflags_default",
+        "wpa_supplicant_usd_defaults",
+    ],
+    sanitize: {
+        cfi: true,
+    },
+    cflags: [
+        "-DCONFIG_WAPI_SUPPORT",
+        "-DCONFIG_MTK_P2P_SIGMA",
+    ],
+    srcs: [
+        "mediatek_driver_cmd_nl80211.c",
+    ],
+    shared_libs: [
+        "libc",
+        "libcutils",
+    ],
+    include_dirs: [
+        "external/wpa_supplicant_8/src",
+        "external/wpa_supplicant_8/src/common",
+        "external/wpa_supplicant_8/src/drivers",
+        "external/wpa_supplicant_8/src/l2_packet",
+        "external/wpa_supplicant_8/src/utils",
+        "external/wpa_supplicant_8/src/wps",
+        "external/wpa_supplicant_8/wpa_supplicant",
+        "external/libnl/include",
+    ],
+}
+
+cc_library_static {
+    name: "lib_driver_cmd_mt66xx_hostapd",
+    vendor: true,
+    // hostapd is built with other CONFIG_* (HOSTAPD, IEEE80211AX, no NAN),
+    // so it needs its own copy of the lib built with the hostapd flags.
+    defaults: ["hostapd_cflags_default"],
     sanitize: {
         cfi: true,
     },

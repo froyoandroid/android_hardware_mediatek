@@ -6,6 +6,9 @@
 cc_library_static {
     name: "lib_driver_cmd_mt66xx",
     vendor: true,
+    // Same CONFIG_* as wpa_supplicant itself, or struct wpa_driver_nl80211_data /
+    // struct wpa_supplicant layouts differ and drv->first_bss reads garbage.
+    defaults: ["wpa_supplicant_cflags_default"],
     sanitize: {
         cfi: true,
     },

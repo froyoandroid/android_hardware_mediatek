@@ -22,20 +22,14 @@ namespace vendor::mediatek::hardware::mtkpower::implementation {
 bool MtkPower::getAidlPowerHal(void) {
     if (!gAidlPowerHal) {
         ndk::SpAIBinder pwBinder = ndk::SpAIBinder(
-            AServiceManager_getService(kInstance.c_str()));
+            AServiceManager_checkService(kInstance.c_str()));
         gAidlPowerHal = aidl::android::hardware::power::IPower::fromBinder(pwBinder);
     }
 
     return !!gAidlPowerHal;
 }
 
-MtkPower::MtkPower() {
-    if (!getAidlPowerHal()) {
-        LOG(ERROR) << "Can't get AIDL Power HAL!";
-    } else {
-        LOG(INFO) << "Connected to power AIDL HAL";
-    }
-}
+MtkPower::MtkPower() {}
 
 // Methods from ::vendor::mediatek::hardware::mtkpower::V1_0::IMtkPower follow.
 Return<void> MtkPower::mtkCusPowerHint(int32_t hint, int32_t data) {

@@ -32,7 +32,7 @@
     </hal>
     <hal format="aidl" optional="true">
         <name>android.hardware.radio.data</name>
-        <version>1</version>
+        <version>1-4</version>
         <interface>
             <name>IRadioData</name>
             <instance>slot4</instance>
@@ -40,7 +40,7 @@
     </hal>
     <hal format="aidl" optional="true">
         <name>android.hardware.radio.messaging</name>
-        <version>1</version>
+        <version>1-4</version>
         <interface>
             <name>IRadioMessaging</name>
             <instance>slot4</instance>
@@ -48,7 +48,7 @@
     </hal>
     <hal format="aidl" optional="true">
         <name>android.hardware.radio.modem</name>
-        <version>1</version>
+        <version>1-5</version>
         <interface>
             <name>IRadioModem</name>
             <instance>slot4</instance>
@@ -64,7 +64,7 @@
     </hal>
     <hal format="aidl" optional="true">
         <name>android.hardware.radio.network</name>
-        <version>1</version>
+        <version>1-5</version>
         <interface>
             <name>IRadioNetwork</name>
             <instance>slot4</instance>
@@ -76,7 +76,7 @@
     </hal>
     <hal format="aidl" optional="true">
         <name>android.hardware.radio.sim</name>
-        <version>1</version>
+        <version>1-5</version>
         <interface>
             <name>IRadioSim</name>
             <instance>slot4</instance>
@@ -92,7 +92,7 @@
     </hal>
     <hal format="aidl" optional="true">
         <name>android.hardware.radio.voice</name>
-        <version>1</version>
+        <version>1-5</version>
         <interface>
             <name>IRadioVoice</name>
             <instance>slot4</instance>
